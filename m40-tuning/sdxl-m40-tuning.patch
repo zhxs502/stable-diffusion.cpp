@@ -1,0 +1,74 @@
+--- a/ggml/src/ggml-cuda/mm.cu
++++ b/ggml/src/ggml-cuda/mm.cu
+@@ -270,7 +270,9 @@
+ static ggml_type ggml_cuda_cublas_preferred_type(const ggml_type compute_type, const ggml_type type_dst, const int cc) {
+     switch (compute_type) {
+         case GGML_TYPE_F16:
+-            return cc == GGML_CUDA_CC_VOLTA || GGML_CUDA_CC_IS_RDNA4(cc) || GGML_CUDA_CC_IS_CDNA(cc) ? GGML_TYPE_F32 : GGML_TYPE_F16;
++            // Maxwell has no fp16 cublas GEMM; f16 inputs with f32 accumulate (C f32) is the only working form there
++            return cc == GGML_CUDA_CC_VOLTA || GGML_CUDA_CC_IS_RDNA4(cc) || GGML_CUDA_CC_IS_CDNA(cc) ||
++                (GGML_CUDA_CC_IS_NVIDIA(cc) && cc < GGML_CUDA_CC_PASCAL) ? GGML_TYPE_F32 : GGML_TYPE_F16;
+         case GGML_TYPE_BF16:
+             return type_dst == GGML_TYPE_BF16 || GGML_CUDA_CC_IS_RDNA3(cc) || GGML_CUDA_CC_IS_RDNA4_M(cc) || GGML_CUDA_CC_IS_CDNA(cc) ?
+                 GGML_TYPE_BF16 : GGML_TYPE_F32;
+@@ -377,6 +379,9 @@
+     cudaDataType_t cu_data_type = traits::data_type;
+     cudaDataType_t cu_data_type_a = traits::data_type;
+     cudaDataType_t cu_data_type_b = traits::data_type;
++    const int cc_gemm = ggml_cuda_info().devices[ctx.device].cc;
++    const bool maxwell_f16 = compute_type == GGML_TYPE_F16 && GGML_CUDA_CC_IS_NVIDIA(cc_gemm) && cc_gemm < GGML_CUDA_CC_PASCAL;
++    const cublasGemmAlgo_t gemm_algo = maxwell_f16 ? CUBLAS_GEMM_DEFAULT : CUBLAS_GEMM_DEFAULT_TENSOR_OP;
+     const void * alpha = traits::get_alpha();
+     const void * beta = traits::get_beta();
+ 
+@@ -429,7 +434,7 @@
+                            src1_ptr, cu_data_type_b, s11,
+                     beta,   dst_ptr, cu_data_type,   ldc,
+                     cu_compute_type,
+-                    CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++                    gemm_algo));
+     } else if (r2 == 1 && r3 == 1 && is_src0_cont_2 && is_src1_cont_2) {
+         // with a [0, 2, 1, 3] perm. and ne02==1 the matrix strides need to be determined from dim 3:
+         const int64_t sma = ne02 == 1 ? s03 : s02;
+@@ -445,7 +450,7 @@
+                 beta,   dst_ptr, cu_data_type,   ldc, ne1*ldc, // strideC
+                 ne12*ne13,
+                 cu_compute_type,
+-                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++                gemm_algo));
+     } else {
+         // use cublasGemmBatchedEx
+         const int64_t ne23 = ne12*ne13;
+@@ -483,7 +488,7 @@
+                 beta,  (      void **) (ptrs_dst.get() + 0*ne23), cu_data_type,   ldc,
+                 ne23,
+                 cu_compute_type,
+-                CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++                gemm_algo));
+     }
+ 
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+@@ -550,6 +555,12 @@
+         compute_type = GGML_TYPE_F32;
+     }
+ 
++    // Maxwell: f16 weights + f16 activations with f32 accumulate in cublas is faster than casting the weights to f32 for small batches
++    static const bool maxwell_f16_gemm = getenv("GGML_CUDA_CUBLAS_F16_MAXWELL") == nullptr || atoi(getenv("GGML_CUDA_CUBLAS_F16_MAXWELL")) != 0;
++    if (maxwell_f16_gemm && GGML_CUDA_CC_IS_NVIDIA(cc) && cc < GGML_CUDA_CC_PASCAL &&
++            src0->type == GGML_TYPE_F16 && dst->type == GGML_TYPE_F32 && prec != GGML_PREC_F32 && src1->ne[1] <= 1024) {
++        compute_type = GGML_TYPE_F16;
++    }
+ 
+     const char * env_c = getenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
+     if (env_c != nullptr) {
+--- a/ggml/src/ggml-cuda/fattn-tile.cuh
++++ b/ggml/src/ggml-cuda/fattn-tile.cuh
+@@ -106,7 +106,7 @@
+     GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  64,  64,  4, 128, 3,  32,  64)
+     GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  64,  64,  8, 128, 3,  32,  64)
+     GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  64,  64, 16, 128, 3,  64,  64)
+-    GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  64,  64, 32, 256, 2,  64,  64)
++    GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  64,  64, 32, 256, 2, 128,  32)
+ 
+     GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  72,  72,  2,  64, 2,  32,  72)
+     GGML_CUDA_FATTN_TILE_CONFIG_CASE(F16, F16,  72,  72,  4, 128, 2,  32,  72)

@@ -25,6 +25,11 @@
   <sub>Both the Web UI and the CLI can generate images and videos. This demo shows one of each; video generation is sped up.</sub>
 </p>
 
+> [!WARNING]
+> **Tesla M40 (Maxwell, sm_52) 跑 SDXL 也就那样**：本 fork 的 `m40-tuning` 分支做了点 pre-Volta 调优，1024×1024 25 步 `sample` 129.5 → 104.5 s、`vae_decode` 15.5 → 4.3 s；但每次 CLI 启动还要花 ~30 s 从磁盘加载权重，整图 wall 只快 ~5–6 秒（−4%），**M40 别指望能快多少 😅**。完整记录、补丁与样张见 [`m40-tuning/README.md`](m40-tuning/README.md)，ggml 侧改动在 [zhxs502/ggml @ m40-tuning](https://github.com/zhxs502/ggml/tree/m40-tuning)，预编译构建见 [release m40-tuning-v1](https://github.com/zhxs502/stable-diffusion.cpp/releases/tag/m40-tuning-v1)。
+>
+> `m40-tuning` 是 **v4.1f 1214 vibe coding 产物**：只有本机 Tesla M40 实测数据，无任何正确性/性能保证；改动仅在 NVIDIA pre-Volta（cc < 700 / < 600）生效。
+
 ## Why stable-diffusion.cpp
 
 - 💾 **Low VRAM**: run large models on 4 GB of VRAM or less, with no manual
